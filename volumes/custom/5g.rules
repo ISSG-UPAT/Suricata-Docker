@@ -1,0 +1,39 @@
+alert udp any any -> $HOME_NET 2152 (msg:"SAND5G A01 UE Flooding on N3 (GTP-U UDP/2152) - high PPS from single source"; content:"|30 FF|"; depth:2; classtype:attempted-dos; threshold:type both, track by_src, count 800, seconds 1; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9500001; rev:1;)
+
+alert sctp any any -> $HOME_NET 38412 (msg:"SAND5G A02 AMF Registration Storm on N2 (SCTP/38412 bursts)"; flow:to_server; classtype:attempted-dos; threshold:type both, track by_src, count 40, seconds 5; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9500002; rev:1;)
+
+alert http any any -> $HOME_NET any (msg:"SAND5G A03 SBI scan probing NRF-style endpoints (/nnrf-*)"; http.method; content:"GET"; http.uri; content:"/nnrf-"; nocase; classtype:web-application-attack; threshold:type both, track by_src, count 10, seconds 60; metadata: mitre_tactic Discovery, mitre_technique_id T1046; sid:9500003; rev:1;)
+
+alert http any any -> $HOME_NET any (msg:"SAND5G A04 SBI auth probing: POST to NF APIs without Authorization"; http.method; content:"POST"; http.uri; pcre:"/\/(nsmf|namf|nausf|nnef|npcf|nudm|nssf|nrf)-/i"; http.header_names; content:!"authorization"; nocase; classtype:web-application-attack; threshold:type both, track by_src, count 5, seconds 60; metadata: mitre_tactic Initial Access, mitre_technique_id T1190; sid:9500004; rev:1;)
+
+alert tcp any any -> $HOME_NET any (msg:"SAND5G A05 TCP SYN port scan against core/NFs"; flags:S; classtype:network-scan; threshold:type both, track by_src, count 50, seconds 10; metadata: mitre_tactic Discovery, mitre_technique_id T1046; sid:9500005; rev:1;)
+
+alert udp any any -> $HOME_NET any (msg:"SAND5G A06 UDP port scan against common services"; classtype:network-scan; threshold:type both, track by_src, count 80, seconds 10; metadata: mitre_tactic Discovery, mitre_technique_id T1046; sid:9500006; rev:1;)
+
+alert dns any any -> $HOME_NET any (msg:"SAND5G A07 DNS tunneling/exfil: long subdomain queries"; dns.query; pcre:"/^[A-Za-z0-9]{40,}\./"; classtype:exfiltration; threshold:type both, track by_src, count 20, seconds 60; metadata: mitre_tactic Exfiltration, mitre_technique_id T1048; sid:9500007; rev:1;)
+
+alert icmp any any -> $HOME_NET any (msg:"SAND5G A08 ICMP tunneling: oversized echo payload"; itype:8; dsize:>900; classtype:exfiltration; threshold:type both, track by_src, count 5, seconds 60; metadata: mitre_tactic Exfiltration, mitre_technique_id T1048; sid:9500008; rev:1;)
+
+alert udp any any -> $HOME_NET 123 (msg:"SAND5G A09 NTP amplification probe (monlist)"; content:"monlist"; nocase; classtype:attempted-dos; threshold:type both, track by_src, count 5, seconds 60; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9500009; rev:1;)
+
+alert udp any any -> $HOME_NET 1900 (msg:"SAND5G A10 SSDP M-SEARCH discovery flood"; content:"M-SEARCH"; nocase; content:"ssdp:discover"; nocase; classtype:network-scan; threshold:type both, track by_src, count 15, seconds 30; metadata: mitre_tactic Discovery, mitre_technique_id T1046; sid:9500010; rev:1;)
+
+alert udp any any -> $HOME_NET 11211 (msg:"SAND5G A11 Memcached UDP amplification probe (stats)"; content:"stats"; nocase; classtype:attempted-dos; threshold:type both, track by_src, count 10, seconds 60; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9500011; rev:1;)
+
+alert tcp any any -> $HOME_NET 445 (msg:"SAND5G A12 SMB scan/brute-rate to 445"; flags:S; classtype:attempted-recon; threshold:type both, track by_src, count 30, seconds 60; metadata: mitre_tactic Discovery, mitre_technique_id T1046; sid:9500012; rev:1;)
+
+alert tcp any any -> $HOME_NET 22 (msg:"SAND5G A13 SSH brute-rate to 22"; flags:S; classtype:attempted-recon; threshold:type both, track by_src, count 30, seconds 60; metadata: mitre_tactic Credential Access, mitre_technique_id T1110; sid:9500013; rev:1;)
+
+alert tcp any any -> $HOME_NET 3389 (msg:"SAND5G A14 RDP brute-rate to 3389"; flags:S; classtype:attempted-recon; threshold:type both, track by_src, count 30, seconds 60; metadata: mitre_tactic Credential Access, mitre_technique_id T1110; sid:9500014; rev:1;)
+
+alert http any any -> $HOME_NET any (msg:"SAND5G A15 HTTP SQLi pattern in URI"; http.uri; pcre:"/(%27|7C|'|7C|%22||22|)\s*or\s*1\s*=\s*1/i"; classtype:web-application-attack; metadata: mitre_tactic Initial Access, mitre_technique_id T1190; sid:9500015; rev:1;)
+
+alert http any any -> $HOME_NET any (msg:"SAND5G A16 HTTP Path traversal (../)"; http.uri; pcre:"/\.\.\//"; classtype:web-application-attack; metadata: mitre_tactic Initial Access, mitre_technique_id T1190; sid:9500016; rev:1;)
+
+alert http any any -> $HOME_NET any (msg:"SAND5G A17 HTTP LFI attempt (/etc/passwd)"; http.uri; content:"/etc/passwd"; nocase; classtype:attempted-user; metadata: mitre_tactic Credential Access, mitre_technique_id T1552; sid:9500017; rev:1;)
+
+alert http any any -> $HOME_NET any (msg:"SAND5G A18 HTTP command injection delimiters (;|`)"; http.uri; pcre:"/(;|\||%7C|`|%60)/"; classtype:web-application-attack; metadata: mitre_tactic Execution, mitre_technique_id T1059; sid:9500018; rev:1;)
+
+alert http any any -> $HOME_NET any (msg:"SAND5G A19 HTTP Host header anomaly (suspicious host)"; http.host; pcre:"/\.(bad|evil|mal)$/i"; classtype:trojan-activity; threshold:type both, track by_src, count 3, seconds 300; metadata: mitre_tactic Command and Control, mitre_technique_id T1071; sid:9500019; rev:1;)
+
+alert http any any -> $HOME_NET any (msg:"SAND5G A20 HTTP exfil: base64-ish bulk POST to /upload"; http.method; content:"POST"; http.uri; content:"/upload"; nocase; http.request_body; pcre:"/[A-Za-z0-9+\/]{200,}=(0, 2)/"; classtype:exfiltration; threshold:type both, track by_src, count 2, seconds 300; metadata: mitre_tactic Exfiltration, mitre_technique_id T1048; sid:9500020; rev:1;)

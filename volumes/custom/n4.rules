@@ -1,0 +1,55 @@
+# SAND5G N4 rules — Suricata
+#
+# Monitoring point: N4 interface (SMF <-> UPF)
+#   Protocol: PFCP / UDP / port 8805  (3GPP TS 29.244)
+#
+# PFCP header (byte 0 = flags):
+#   bits 7-5: version = 001
+#   bit  4:   FO  (Follow On)
+#   bit  3:   MP  (Multiplexing)
+#   bit  2:   S   (SEID)  1=session msg (16-byte SEID), 0=node msg
+#   bits 1-0: spare = 00
+#
+# Common flag+type patterns:
+#   |20 01| -- Heartbeat Request      (node, S=0)
+#   |20 02| -- Heartbeat Response     (node, S=0)
+#   |21 32| -- Session Estab Request  (session, S=1, type=0x32)
+#   |21 33| -- Session Estab Response (session, S=1, type=0x33)
+#   |21 34| -- Session Mod Request    (session, S=1, type=0x34)
+#   |21 38| -- Session Delete Request (session, S=1, type=0x38)
+#
+# No native PFCP decoder in Suricata - raw content matching on UDP/8805.
+
+alert udp any any -> any 8805 (msg:"SAND5G N4-001 PFCP Heartbeat Request flood - N4 interface DoS"; content:"|20 01|"; depth:2; threshold: type both, track by_src, count 100, seconds 5; classtype:attempted-dos; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9200001; rev:2;)
+
+alert udp any any -> any 8805 (msg:"SAND5G N4-002 PFCP unsolicited Heartbeat Response (possible replay)"; content:"|20 02|"; depth:2; threshold: type both, track by_src, count 20, seconds 10; classtype:bad-unknown; metadata: mitre_tactic Evasion, mitre_technique_id T1599; sid:9200002; rev:2;)
+
+alert udp any any -> any 8805 (msg:"SAND5G N4-003 PFCP Session Establishment Request flood"; content:"|21 32|"; depth:2; threshold: type both, track by_src, count 50, seconds 5; classtype:attempted-dos; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9200003; rev:2;)
+
+alert udp any any -> any 8805 (msg:"SAND5G N4-004 PFCP Session Delete Request flood - session teardown storm"; content:"|21 38|"; depth:2; threshold: type both, track by_src, count 30, seconds 5; classtype:attempted-dos; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9200004; rev:2;)
+
+alert udp any any -> any 8805 (msg:"SAND5G N4-005 PFCP Session Modification Request flood"; content:"|21 34|"; depth:2; threshold: type both, track by_src, count 100, seconds 10; classtype:attempted-dos; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9200005; rev:2;)
+
+alert udp any any -> any 8805 (msg:"SAND5G N4-006 PFCP undersized packet (less than 8 bytes) - malformed"; dsize:<8; classtype:protocol-command-decode; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9200006; rev:2;)
+
+alert udp any any -> any 8805 (msg:"SAND5G N4-007 PFCP unexpected version (not v1) - malformed or crafted"; byte_test:1,!&,0x20,0; classtype:protocol-command-decode; metadata: mitre_tactic Evasion, mitre_technique_id T1599; sid:9200007; rev:2;)
+
+alert udp any any -> any 8805 (msg:"SAND5G N4-008 PFCP traffic from unexpected source to N4 port"; content:"|20|"; depth:1; threshold: type both, track by_src, count 3, seconds 60; classtype:attempted-recon; metadata: mitre_tactic Discovery, mitre_technique_id T1046; sid:9200008; rev:2;)
+
+
+# ── Realistic N4 attacks ────────────────────────────────────
+
+# PFCP Session Deletion Request (S=1, flags=0x21, type=0x36 per TS 29.244 §7.2.1-1).
+# Rapid SEID sweep terminates PDU sessions without SMF involvement.  Threat: 3GPP
+# TR 33.854 §6.9.5; ENISA 5G Threat Landscape 2021 §3.3.
+alert udp any any -> any 8805 (msg:"SAND5G N4-009 PFCP Session Deletion Request (S=1, type=0x36) — SEID-hijack teardown"; content:"|21 36|"; depth:2; threshold: type both, track by_src, count 20, seconds 5; classtype:attempted-dos; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9200009; rev:1;)
+
+# PFCP Session Modification Request (S=1, type=0x34) with Update FAR IE (type=10,
+# hex |00 0A|) instructing the UPF to DROP forwarded traffic.  Per-session DoS
+# without tearing down the PFCP association.
+alert udp any any -> any 8805 (msg:"SAND5G N4-010 PFCP Session Modification with Update FAR (Apply Action DROP) — SEID-hijack traffic drop"; content:"|21 34|"; depth:2; content:"|00 0A|"; threshold: type both, track by_src, count 10, seconds 5; classtype:attempted-user; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9200010; rev:1;)
+
+# PFCP Association Setup Request (flags=0x20, type=0x05) from unexpected source.
+# Rogue node impersonating SMF attempts to register a control-plane association
+# with the UPF.  Threat: GSMA FS.36 §6.5; 3GPP TR 33.854 §6.9.4.
+alert udp any any -> any 8805 (msg:"SAND5G N4-011 PFCP Association Setup Request from unexpected source — rogue SMF attempt"; content:"|20 05|"; depth:2; threshold: type both, track by_src, count 3, seconds 60; classtype:attempted-admin; metadata: mitre_tactic Initial Access, mitre_technique_id T1078; sid:9200011; rev:1;)

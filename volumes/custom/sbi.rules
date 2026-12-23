@@ -1,0 +1,49 @@
+# SAND5G SBI rules -- Suricata
+#
+# Monitoring point: Service-Based Interface (inter-NF HTTP/2)
+#   Protocol: HTTP/2 / TCP / port 7777  (Open5GS default)
+#
+# In a default Open5GS deployment all NFs communicate on 127.0.0.x:7777
+# (unencrypted). SBI_IF=lo for single-VM; SBI_IF=cni0 for k3s.
+#
+# Suricata parses HTTP/1 and HTTP/2 natively; http.uri, http.method,
+# http.request_body keywords work on SBI traffic directly.
+
+alert http any any -> any 7777 (msg:"SAND5G SBI-001 NRF endpoint probing (/nnrf-nfm/)"; flow:to_server,established; http.uri; content:"/nnrf-nfm/"; nocase; threshold: type both, track by_src, count 15, seconds 30; classtype:web-application-attack; metadata: mitre_tactic Discovery, mitre_technique_id T1046; sid:9500001; rev:2;)
+
+alert http any any -> any 7777 (msg:"SAND5G SBI-002 NF registration flood: PUT /nnrf-nfm/v1/nf-instances"; flow:to_server,established; http.method; content:"PUT"; http.uri; content:"/nnrf-nfm/v1/nf-instances/"; nocase; threshold: type both, track by_src, count 10, seconds 60; classtype:web-application-attack; metadata: mitre_tactic Initial Access, mitre_technique_id T1078; sid:9500002; rev:2;)
+
+alert http any any -> any 7777 (msg:"SAND5G SBI-003 AMF auth flood: POST /namf-auth burst"; flow:to_server,established; http.method; content:"POST"; http.uri; content:"/namf-auth/"; nocase; threshold: type both, track by_src, count 20, seconds 60; classtype:web-application-attack; metadata: mitre_tactic Credential Access, mitre_technique_id T1110; sid:9500003; rev:2;)
+
+alert http any any -> any 7777 (msg:"SAND5G SBI-004 SMF session flood: POST /nsmf-pdusession burst"; flow:to_server,established; http.method; content:"POST"; http.uri; content:"/nsmf-pdusession/"; nocase; threshold: type both, track by_src, count 30, seconds 10; classtype:attempted-dos; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9500004; rev:2;)
+
+alert http any any -> any 7777 (msg:"SAND5G SBI-005 DELETE flood - NF deregistration attack"; flow:to_server,established; http.method; content:"DELETE"; http.uri; content:"/nnrf-nfm/v1/nf-instances/"; nocase; threshold: type both, track by_src, count 5, seconds 10; classtype:attempted-dos; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9500005; rev:2;)
+
+alert http any any -> any 7777 (msg:"SAND5G SBI-006 HTTP path traversal via SBI"; flow:to_server,established; http.uri; pcre:"/\.\.\//"; classtype:web-application-attack; metadata: mitre_tactic Initial Access, mitre_technique_id T1190; sid:9500006; rev:2;)
+
+alert http any any -> any 7777 (msg:"SAND5G SBI-007 SBI POST missing Content-Type - possible fuzzing"; flow:to_server,established; http.method; content:"POST"; http.header_names; content:!"content-type"; nocase; threshold: type both, track by_src, count 5, seconds 30; classtype:web-application-attack; metadata: mitre_tactic Evasion, mitre_technique_id T1027; sid:9500007; rev:2;)
+
+alert tcp any any -> any 7777 (msg:"SAND5G SBI-008 TCP SYN flood to SBI port 7777"; flags:S; threshold: type both, track by_src, count 50, seconds 5; classtype:attempted-dos; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9500008; rev:2;)
+
+alert http any any -> any 7777 (msg:"SAND5G SBI-009 UDM subscriber data read flood - IMSI harvesting probe"; flow:to_server,established; http.method; content:"GET"; http.uri; content:"/nudm-sdm/"; nocase; threshold: type both, track by_src, count 30, seconds 10; classtype:attempted-recon; metadata: mitre_tactic Discovery, mitre_technique_id T1087; sid:9500009; rev:2;)
+
+alert http any any -> any 7777 (msg:"SAND5G SBI-010 PCF policy DELETE flood - service disruption"; flow:to_server,established; http.method; content:"DELETE"; http.uri; content:"/npcf-smpolicycontrol/"; nocase; threshold: type both, track by_src, count 10, seconds 10; classtype:attempted-dos; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9500010; rev:2;)
+
+
+# ── Realistic SBI attacks ──────────────────────────────────
+
+# NF API access with explicitly invalid bearer token value "Bearer invalid".
+# Well-formed request URI ensures the server reaches the OAuth2 authz layer
+# (TS 33.501 §13.3) and returns 401 rather than 400 at parse.
+alert http any any -> any 7777 (msg:"SAND5G SBI-030 SBI request with explicitly invalid bearer token — unauth probe"; flow:to_server,established; http.header; content:"Bearer invalid"; http.uri; content:"/nn"; threshold: type both, track by_src, count 5, seconds 30; classtype:web-application-attack; metadata: mitre_tactic Credential Access, mitre_technique_id T1110; sid:9500011; rev:1;)
+
+# Rogue NF registration: PUT /nnrf-nfm/v1/nf-instances/{uuid} with request body
+# containing the mandatory "nfType" JSON key (TS 29.510 §6.1.6.2.3).  A successful
+# PUT registers the attacker's NF profile with the NRF, enabling SBI traffic
+# redirection to a rogue NF.
+alert http any any -> any 7777 (msg:"SAND5G SBI-031 NRF rogue NF registration: PUT with nfType in request body"; flow:to_server,established; http.method; content:"PUT"; http.uri; content:"/nnrf-nfm/v1/nf-instances/"; nocase; http.request_body; content:"nfType"; classtype:web-application-attack; metadata: mitre_tactic Initial Access, mitre_technique_id T1078; sid:9500012; rev:1;)
+
+# JWT bearer token replay / forgery: Authorization header contains "Bearer eyJ"
+# (Base64url prefix common to all JWT JOSE headers).  A validating NF checks
+# signature and expiry per TS 33.501 §13.3.8; failure yields 401.
+alert http any any -> any 7777 (msg:"SAND5G SBI-032 Bearer JWT token on NF endpoint — possible token replay or forgery"; flow:to_server,established; http.header; content:"Bearer eyJ"; http.uri; content:"/nn"; threshold: type both, track by_src, count 15, seconds 30; classtype:web-application-attack; metadata: mitre_tactic Credential Access, mitre_technique_id T1606; sid:9500013; rev:1;)

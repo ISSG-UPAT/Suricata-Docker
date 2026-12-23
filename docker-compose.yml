@@ -1,0 +1,65 @@
+services:
+  suricata:
+    # Build locally with `make build build-modified`, or point SURICATA_IMAGE at a registry image.
+    image: ${SURICATA_IMAGE:-suricata-docker-sand5g-modified:latest}
+    hostname: suricata
+    extra_hosts:
+      - "suricata:127.0.0.1"
+    network_mode: "host"
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    volumes:
+      - ./volumes/custom:/home/suricaty/custom
+      - ./volumes/alerts:/home/suricaty/alerts
+      - /etc/localtime:/etc/localtime:ro
+    environment:
+      - TZ=Europe/Athens
+      # ── IDS_MODE: which interface/ruleset to activate ────────────────────
+      # n2     — NGAP/SCTP port 38412  (N2: AMF ↔ gNB)
+      # n3     — GTP-U/UDP port 2152   (N3: gNB ↔ UPF) + ogstun FORWARD
+      # n4     — PFCP/UDP port 8805    (N4: SMF ↔ UPF)
+      # sbi    — HTTP-2/TCP port 7777  (SBI: inter-NF API)
+      # custom — set RULE_IN / RULE_OUT for arbitrary iptables rules
+      # (empty/unset) — same as custom; requires RULE_IN / RULE_OUT
+      - IDS_MODE=${IDS_MODE:-n3}
+      # Custom mode example (leave IDS_MODE empty or set to "custom"):
+      # - RULE_IN=-i ens3 -p tcp --dport 9999 -j NFQUEUE --queue-num 1 --queue-bypass
+      # - RULE_OUT=-o ens3 -p tcp --sport 9999 -j NFQUEUE --queue-num 1 --queue-bypass
+      # - CHAIN_IN=INPUT
+      # - CHAIN_OUT=OUTPUT
+      # - IDS_RULES_FILE=/home/suricaty/custom/my_custom.rules
+      - IDS_QUEUE=${IDS_QUEUE:-1}
+      # IDS_RULES_FILE defaults to /home/suricaty/custom/${IDS_MODE}.rules
+      - IDS_CONF_FILE=${IDS_CONF_FILE:-/home/suricaty/custom/suricata.yaml}
+      - IDS_VERBOSE=${IDS_VERBOSE:-1}
+      - IDS_DAQ_MODE=${IDS_DAQ_MODE:-nfq}
+      # ── Per-interface knobs (entrypoint uses the set matching IDS_MODE) ──
+      - N2_IF=${N2_IF:-lo}
+      - N2_PORT=${N2_PORT:-38412}
+      - N3_IF=${N3_IF:-ens3}
+      - N3_PORT=${N3_PORT:-2152}
+      - TUN_IF=${TUN_IF:-ogstun}
+      - N4_IF=${N4_IF:-lo}
+      - N4_PORT=${N4_PORT:-8805}
+      - SBI_IF=${SBI_IF:-lo}
+      - SBI_PORT=${SBI_PORT:-7777}
+    privileged: true
+    stdin_open: true
+    tty: true
+    restart: unless-stopped
+
+  # Optional rule-editing API. It listens on 0.0.0.0:8000 (host network), so only
+  # enable it on a trusted network:  docker compose --profile fileagent up -d
+  fileagent:
+    profiles: ["fileagent"]
+    image: issgupat/fileagent-docker-sand5g:latest
+    hostname: fileagent
+    network_mode: "host"
+    environment:
+      - PORT=8000
+      - HOST=0.0.0.0
+      - FILE=${IDS_MODE:-n3}.rules
+      - DIRECTORY=/app/custom
+    volumes:
+      - ./volumes/custom:/app/custom

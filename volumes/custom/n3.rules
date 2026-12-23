@@ -1,0 +1,99 @@
+# SAND5G N3 / ogstun rules
+#
+# These rules are designed for two inspection points:
+#
+#   1. ogstun (FORWARD chain NFQ) — inner IP after GTP-U decapsulation.
+#      UE source addresses are in 10.45.0.0/16 (Open5GS default UE subnet).
+#      Rules see plain IP/TCP/UDP/DNS/HTTP just like any LAN ruleset.
+#
+#   2. Physical N3 interface (INPUT chain NFQ, UDP/2152) — outer GTP-U packets.
+#      Suricata's GTP-U decoder (gtp.enabled:true) strips the outer header and
+#      runs inner-packet detection through the same engine. Rules for "GTP-U
+#      anomaly" use raw UDP payload matching against the outer packet.
+#
+# UE subnet: 10.45.0.0/16   (HOME_NET in suricata.yaml includes this)
+# GTP-U port: UDP/2152
+
+
+# ── Section 1: GTP-U outer-header anomalies ──────────────────────────────────
+# These fire when Suricata sees the raw GTP-U packets on the physical N3 interface.
+# Require INPUT-chain NFQ rules (entrypoint sets: -p udp --dport 2152).
+
+# Abnormally high GTP-U session-creation rate from a single gNB — possible DoS
+alert udp any any -> $HOME_NET 2152 (msg:"SAND5G N3-001 GTP-U flood: excessive GTP-U packets from single source"; content:"|30|"; depth:1; threshold: type both, track by_src, count 800, seconds 1; classtype:attempted-dos; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9300001; rev:1;)
+
+# GTP-U packet with reserved / unexpected version bits (version != 1 or PT != 1).
+# byte_test masks the low nibble (E/S/PN flags), then Suricata shifts the
+# masked value right by four bits. Valid 0x30-0x3F headers therefore compare as
+# 0x03 (e.g. 0x34 with a PDU Session Container extension header).
+alert udp any any -> $HOME_NET 2152 (msg:"SAND5G N3-002 GTP-U malformed header: unexpected version field"; byte_test:1,!=,0x03,0,bitmask 0xF0; threshold: type threshold, track by_src, count 5, seconds 10; classtype:protocol-command-decode; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9300002; rev:3;)
+
+# GTP-U packet smaller than minimum header (8 bytes) — truncated/crafted packet
+alert udp any any -> $HOME_NET 2152 (msg:"SAND5G N3-003 GTP-U undersized packet (< 8 bytes payload)"; dsize:<8; classtype:protocol-command-decode; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9300003; rev:1;)
+
+# Suspicious GTP-U destination: unexpected TEID 0x00000000 (often probing)
+alert udp any any -> $HOME_NET 2152 (msg:"SAND5G N3-004 GTP-U TEID=0 probe (possible tunnel enumeration)"; content:"|30 FF 00|"; depth:3; content:"|00 00 00 00|"; offset:4; depth:4; threshold: type both, track by_src, count 3, seconds 60; classtype:attempted-recon; metadata: mitre_tactic Discovery, mitre_technique_id T1046; sid:9300004; rev:1;)
+
+# GTP-U Echo Request storm (GTP type 0x01) — can be used for keep-alive amplification
+alert udp any any -> $HOME_NET 2152 (msg:"SAND5G N3-005 GTP-U Echo Request storm (type=0x01)"; content:"|30 01|"; depth:2; threshold: type both, track by_src, count 50, seconds 5; classtype:attempted-dos; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9300005; rev:1;)
+
+# Unknown GTP-U message type (not 0xFF/T-PDU, 0x01/Echo Req, 0x02/Echo Resp,
+# 0x1A/Error Indication, 0x1F/Supported Ext Headers Notification)
+alert udp any any -> $HOME_NET 2152 (msg:"SAND5G N3-006 GTP-U unknown message type (not T-PDU or control)"; content:"|30|"; depth:1; content:!"|30 FF|"; depth:2; content:!"|30 01|"; depth:2; content:!"|30 02|"; depth:2; content:!"|30 1A|"; depth:2; content:!"|30 1F|"; depth:2; threshold: type both, track by_src, count 10, seconds 30; classtype:protocol-command-decode; metadata: mitre_tactic Evasion, mitre_technique_id T1599; sid:9300006; rev:1;)
+
+
+# ── Section 2: Inner IP / UE traffic (ogstun FORWARD chain) ──────────────────
+# Suricata sees these as plain IP after GTP-U decapsulation by the UPF.
+# Source IP is in 10.45.0.0/16 (UE pool); destination is the internet.
+
+# EICAR test file in HTTP response body — confirms HTTP inspection is working
+drop http any any -> any any (msg:"SAND5G N3-010 EICAR test file in HTTP response (UE data plane)"; flow:to_client,established; http.response_body; content:"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"; classtype:trojan-activity; metadata: mitre_tactic Exfiltration, mitre_technique_id T1041; sid:9300010; rev:2;)
+
+# DNS tunneling / exfiltration: long encoded subdomain from UE
+alert dns 10.45.0.0/16 any -> any any (msg:"SAND5G N3-011 DNS exfiltration: long encoded subdomain from UE (10.45/16)"; dns.query; pcre:"/^[A-Za-z0-9+\/]{40,}\./"; classtype:exfiltration; threshold: type both, track by_src, count 20, seconds 60; metadata: mitre_tactic Exfiltration, mitre_technique_id T1048; sid:9300011; rev:2;)
+
+# DNS tunneling: unusually high query rate from a single UE
+alert dns 10.45.0.0/16 any -> any any (msg:"SAND5G N3-012 DNS flood from UE — possible tunneling or C2 beacon"; threshold: type both, track by_src, count 200, seconds 60; classtype:exfiltration; metadata: mitre_tactic Command and Control, mitre_technique_id T1071; sid:9300012; rev:2;)
+
+# TCP SYN scan from a UE — reconnaissance via 5G data plane
+alert tcp 10.45.0.0/16 any -> any any (msg:"SAND5G N3-013 TCP SYN scan from UE (N3 data plane)"; flags:S; detection_filter: track by_src, count 25, seconds 3; classtype:attempted-recon; metadata: mitre_tactic Discovery, mitre_technique_id T1046; sid:9300013; rev:2;)
+
+# ICMP tunneling: oversized echo payload from UE
+alert icmp 10.45.0.0/16 any -> any any (msg:"SAND5G N3-014 ICMP oversized echo from UE — possible covert channel"; itype:8; dsize:>900; classtype:exfiltration; threshold: type both, track by_src, count 5, seconds 60; metadata: mitre_tactic Exfiltration, mitre_technique_id T1048; sid:9300014; rev:1;)
+
+# UE making HTTP requests to suspicious paths (LFI/traversal)
+alert http 10.45.0.0/16 any -> any any (msg:"SAND5G N3-015 HTTP path traversal from UE"; http.uri; pcre:"/\.\.\//"; classtype:web-application-attack; metadata: mitre_tactic Initial Access, mitre_technique_id T1190; sid:9300015; rev:1;)
+
+# UE probing /etc/passwd via HTTP
+alert http 10.45.0.0/16 any -> any any (msg:"SAND5G N3-016 HTTP /etc/passwd probe from UE"; http.uri; content:"/etc/passwd"; nocase; classtype:attempted-user; metadata: mitre_tactic Credential Access, mitre_technique_id T1552; sid:9300016; rev:1;)
+
+# UE exfiltrating data via large HTTP POST
+alert http 10.45.0.0/16 any -> any any (msg:"SAND5G N3-017 Large HTTP POST from UE (possible data exfil)"; http.method; content:"POST"; http.request_body; content:"."; depth:1; isdataat:50000; classtype:exfiltration; threshold: type both, track by_src, count 3, seconds 60; metadata: mitre_tactic Exfiltration, mitre_technique_id T1048; sid:9300017; rev:2;)
+
+# UE connecting to known bad ports (Tor SOCKS)
+alert tcp 10.45.0.0/16 any -> any [9050,9051] (msg:"SAND5G N3-018 UE connecting to Tor SOCKS port"; flags:S; classtype:policy-violation; metadata: mitre_tactic Command and Control, mitre_technique_id T1090; sid:9300018; rev:1;)
+
+# UE making UDP flood — possible amplification or DoS launch
+alert udp 10.45.0.0/16 any -> any any (msg:"SAND5G N3-019 UDP flood from UE — possible amplification attack"; threshold: type both, track by_src, count 800, seconds 1; classtype:attempted-dos; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9300019; rev:1;)
+
+# EICAR antivirus test file in HTTP response body delivered to UE over GTP-U data plane
+alert http any any -> any any (msg:"SAND5G N3-020 MALWARE-TEST EICAR file in HTTP response body (GTP-U UE data plane)"; flow:to_client,established; http.response_body; content:"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"; classtype:trojan-activity; metadata: mitre_tactic Exfiltration, mitre_technique_id T1041; sid:9300020; rev:1;)
+
+# DNS suspicious long encoded subdomain from UE — possible GTP-U data plane tunneling/exfil
+alert dns 10.45.0.0/16 any -> any any (msg:"SAND5G N3-021 DNS suspicious long encoded subdomain from UE (GTP-U/possible tunneling)"; dns.query; pcre:"/([A-Za-z0-9]{50,}\.){1,}/"; classtype:exfiltration; metadata: mitre_tactic Exfiltration, mitre_technique_id T1048; sid:9300021; rev:1;)
+
+# TCP SYN scan from UE via GTP-U N3 data plane — drop and alert on port scan
+drop tcp 10.45.0.0/16 any -> any any (msg:"SAND5G N3-022 UE over GTP-U N3: TCP SYN scan/connection"; flags:S; detection_filter: track by_src, count 25, seconds 3; classtype:attempted-recon; metadata: mitre_tactic Discovery, mitre_technique_id T1046; sid:9300022; rev:1;)
+
+
+# ── Section 3: Realistic 5G-specific attacks ───────────────
+
+# GTP-U T-PDU (flags=0x30, type=0xFF) with inner IPv4 header (byte 8 = 0x45) from
+# a single source at elevated rate — TEID-spoofing user-plane injection attempt.
+# Threat: GSMA FS.36 §6.4; 3GPP TR 33.854 §6.9.3 (Threat ID 5G.37).
+alert udp any any -> $HOME_NET 2152 (msg:"SAND5G N3-023 GTP-U T-PDU with inner IPv4 — possible TEID-spoof user-plane injection"; content:"|30 FF|"; depth:2; byte_test:1,=,0x45,8; threshold: type both, track by_src, count 50, seconds 5; classtype:attempted-admin; metadata: mitre_tactic Lateral Movement, mitre_technique_id T1599; sid:9300023; rev:1;)
+
+# GTP-U T-PDU with Extension Header flag (E=1, flags=0x34, type=0xFF) — extension
+# header fuzzing.  TS 29.281 §5.2.1 mandates graceful handling of unknown types;
+# a mis-implemented GTP-U parser may misinterpret the length field (buffer overread).
+alert udp any any -> $HOME_NET 2152 (msg:"SAND5G N3-024 GTP-U E-flag set in T-PDU — possible extension header fuzzing"; content:"|34 FF|"; depth:2; threshold: type both, track by_src, count 20, seconds 10; classtype:protocol-command-decode; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9300024; rev:1;)

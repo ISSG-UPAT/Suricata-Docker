@@ -1,0 +1,26 @@
+ARG BASE_IMAGE=suricata-docker-sand5g:latest
+FROM ${BASE_IMAGE}
+
+USER root
+
+# network_mode: host containers commonly can't resolve their own declared
+# hostname (no DNS/hosts entry for it), which makes every `sudo` call print
+# "sudo: unable to resolve host <name>: Temporary failure in name
+# resolution" — sudo's fqdn canonicalization is purely cosmetic (logging),
+# so disable it rather than depend on hosts-file/network setup.
+RUN echo 'Defaults !fqdn' > /etc/sudoers.d/no-fqdn && chmod 0440 /etc/sudoers.d/no-fqdn
+
+COPY volumes/scripts /home/suricaty/scripts
+
+RUN chmod +x /home/suricaty/scripts/entrypoint.sh 
+
+WORKDIR /home/suricaty
+
+COPY volumes/custom /home/suricaty/custom
+COPY volumes/scripts /home/suricaty/scripts
+RUN chmod +x /home/suricaty/scripts/entrypoint.sh
+RUN chmod +x /home/suricaty/scripts/run_suricata.sh
+
+USER suricaty
+
+ENTRYPOINT ["/home/suricaty/scripts/entrypoint.sh"]

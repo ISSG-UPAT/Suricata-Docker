@@ -1,0 +1,51 @@
+# SAND5G N2 rules — Suricata
+#
+# Monitoring point: N2 interface (AMF ↔ gNB)
+#   Protocol: NGAP / SCTP / port 38412  (3GPP TS 38.412)
+#
+# Interface defaults (set via env):
+#   lo    — single-VM: Open5GS NFs bind 127.0.0.x, UERANSIM on same host
+#   cni0  — k3s flannel pod networking (N2_IF=cni0)
+#
+# Suricata SCTP notes (v7.0+):
+#   - `alert sctp` is supported.
+#   - SCTP common header is 12 bytes; first chunk type is at offset 12
+#     from the start of the SCTP layer.
+#   - Use `content:"|<type>|"; offset:12; depth:1;` to match chunk type.
+#
+# SCTP chunk types used:
+#   0x01 = INIT          0x06 = ABORT
+#   0x02 = INIT_ACK      0x07 = SHUTDOWN
+#   0x0A = COOKIE_ECHO   0x00 = DATA
+#   0x04 = HEARTBEAT
+
+
+# ── Section 1: SCTP chunk-level anomalies ────────────────────────────────────
+
+# INIT storm — AMF association flood
+alert sctp any any -> any 38412 (msg:"SAND5G N2-001 SCTP INIT flood to AMF — N2 association storm"; content:"|01|"; offset:12; depth:1; threshold: type both, track by_src, count 30, seconds 1; classtype:attempted-dos; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9100001; rev:1;)
+
+# COOKIE-ECHO storm — handshake replay / amplification
+alert sctp any any -> any 38412 (msg:"SAND5G N2-002 SCTP COOKIE-ECHO storm — 3WHS abuse"; content:"|0A|"; offset:12; depth:1; threshold: type both, track by_src, count 60, seconds 2; classtype:attempted-dos; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9100002; rev:1;)
+
+# ABORT flood — forced teardown of live NGAP associations
+alert sctp any any -> any 38412 (msg:"SAND5G N2-003 SCTP ABORT flood — forced N2 teardown"; content:"|06|"; offset:12; depth:1; threshold: type both, track by_src, count 10, seconds 2; classtype:attempted-dos; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9100003; rev:1;)
+
+# HEARTBEAT flood — keepalive abuse / state exhaustion
+alert sctp any any -> any 38412 (msg:"SAND5G N2-004 SCTP HEARTBEAT flood to AMF"; content:"|04|"; offset:12; depth:1; threshold: type both, track by_src, count 50, seconds 2; classtype:attempted-dos; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9100004; rev:1;)
+
+# SHUTDOWN storm — session termination flood
+alert sctp any any -> any 38412 (msg:"SAND5G N2-005 SCTP SHUTDOWN flood to AMF"; content:"|07|"; offset:12; depth:1; threshold: type both, track by_src, count 20, seconds 2; classtype:attempted-dos; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9100005; rev:1;)
+
+# Verification tag = 0 on non-INIT chunk (bytes 4-7 of SCTP header = vtag)
+# SCTP verification tag at bytes 4-7 of the SCTP header; INIT uses vtag=0 legitimately.
+alert sctp any any -> any 38412 (msg:"SAND5G N2-006 SCTP vtag=0 on non-INIT — malformed / crafted packet"; content:!"|01|"; offset:12; depth:1; content:"|00 00 00 00|"; offset:4; depth:4; classtype:bad-unknown; metadata: mitre_tactic Evasion, mitre_technique_id T1599; sid:9100006; rev:1;)
+
+# SCTP INIT to AMF from unexpected source
+alert sctp any any -> any 38412 (msg:"SAND5G N2-007 SCTP INIT to AMF from unexpected source"; content:"|01|"; offset:12; depth:1; classtype:attempted-recon; metadata: mitre_tactic Initial Access, mitre_technique_id T1078; sid:9100007; rev:1;)
+
+# High DATA chunk rate — NGAP message storm / fuzzing
+alert sctp any any -> any 38412 (msg:"SAND5G N2-008 SCTP DATA storm to AMF — NGAP message flood"; content:"|00|"; offset:12; depth:1; threshold: type both, track by_src, count 500, seconds 1; classtype:attempted-dos; metadata: mitre_tactic Impact, mitre_technique_id T1499; sid:9100008; rev:1;)
+
+# SCTP INIT on loopback from AMF itself (back-to-self — anomalous)
+alert sctp 127.0.0.0/8 any -> 127.0.0.0/8 38412 (msg:"SAND5G N2-009 SCTP INIT on loopback — unexpected gNB source IP"; content:"|01|"; offset:12; depth:1; threshold: type both, track by_src, count 5, seconds 10; classtype:attempted-recon; metadata: mitre_tactic Discovery, mitre_technique_id T1046; sid:9100009; rev:1;)
